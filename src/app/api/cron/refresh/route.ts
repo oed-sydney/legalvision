@@ -40,6 +40,21 @@ export async function GET(request: Request) {
     } catch {}
   }
 
+  // Meta auto-pacing + AutoProtect — SAFETY-CRITICAL, so they run here on the live Meta data,
+  // BEFORE (and independently of) the Google/Windsor refresh below. They query the Meta API
+  // directly and never depend on the Google sync, so keeping them downstream of it meant a
+  // slow or failing Google pull silently skipped the spend cap entirely — the daily job would
+  // throw at syncGoogleLive and never reach these. Each is a no-op unless configured
+  // (auto-pacing applies only in "auto" mode; AutoProtect pauses only when enabled + breached).
+  if (metaConfigured()) {
+    try {
+      await runAutopace();
+    } catch {}
+    try {
+      await runAutoProtect();
+    } catch {}
+  }
+
   if (!windsorConfigured()) {
     // Meta still refreshed above; stamp so the freshness clock advances.
     try {
@@ -67,14 +82,7 @@ export async function GET(request: Request) {
     try {
       await runBudgetAlerts();
     } catch {}
-    // Meta auto-pacing — applies budget changes only in "auto" mode (no-op otherwise).
-    try {
-      await runAutopace();
-    } catch {}
-    // AutoProtect — pauses/re-enables at the spend cap (no-op unless enabled).
-    try {
-      await runAutoProtect();
-    } catch {}
+    // (Meta auto-pacing + AutoProtect already ran above, independently of this Google block.)
     await writeSyncState({
       lastSyncedAt: now,
       mode: "live",
