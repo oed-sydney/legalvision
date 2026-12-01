@@ -30,6 +30,16 @@ export function lastCompleteWeek(now: Date = new Date()): WeekRange {
   return { start: iso(lastMonday), end: iso(lastSunday) };
 }
 
+/** The Mon→Sun week immediately before `range` (for week-over-week comparison). */
+export function previousWeek(range: WeekRange): WeekRange {
+  const shift = (d: string, n: number): string => {
+    const x = new Date(`${d}T00:00:00Z`);
+    x.setUTCDate(x.getUTCDate() + n);
+    return iso(x);
+  };
+  return { start: shift(range.start, -7), end: shift(range.end, -7) };
+}
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /** "23–29 Nov 2026" or "28 Nov – 4 Dec 2026" (crosses a month boundary). */

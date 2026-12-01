@@ -12,7 +12,7 @@ import type { MetaAccountSnap, MetaCampaignSnap, MetaFunnel, AcctCode } from "./
 import { META_ACCOUNTS as SNAP_ACCOUNTS, META_CAMPAIGNS as SNAP_CAMPAIGNS } from "./real/snapshot";
 import type { CampaignType } from "../domain/types";
 import { kvGet, kvSet } from "./kv";
-import { lastCompleteWeek, type WeekRange } from "./week";
+import { lastCompleteWeek, previousWeek, type WeekRange } from "./week";
 
 /**
  * Live Meta Social-tab data pulled straight from the Meta Marketing API (system-user token),
@@ -167,12 +167,8 @@ function round2(n: number): number {
 
 const WEEKLY_KEY = "meta-weekly";
 
-export interface MetaWeeklyCampaign {
-  market: "AU" | "UK" | "NZ";
-  currency: "AUD" | "GBP" | "NZD";
-  id: string;
-  name: string;
-  funnel: MetaFunnel;
+/** Per-week metric bundle (one for the target week, one for the week before). */
+export interface MetaWeeklyMetrics {
   spend: number;
   impressions: number;
   clicks: number;
@@ -182,30 +178,63 @@ export interface MetaWeeklyCampaign {
   conversions: number;
 }
 
+export interface MetaWeeklyCampaign {
+  market: "AU" | "UK" | "NZ";
+  currency: "AUD" | "GBP" | "NZD";
+  id: string;
+  name: string;
+  funnel: MetaFunnel;
+  cur: MetaWeeklyMetrics;
+  prev: MetaWeeklyMetrics;
+}
+
 export interface MetaWeekly {
   builtAt: string;
   weekStart: string;
   weekEnd: string;
+  prevStart: string;
+  prevEnd: string;
   campaigns: MetaWeeklyCampaign[];
 }
 
+const emptyMetrics = (): MetaWeeklyMetrics => ({ spend: 0, impressions: 0, clicks: 0, leads: 0, trials: 0, conversions: 0 });
+
+function foldInsight(
+  into: MetaWeeklyMetrics,
+  c: Awaited<ReturnType<typeof fetchMetaCampaignInsights>>[number],
+  funnel: MetaFunnel,
+  trialIds: Set<string>
+): void {
+  const leads = funnel === "SME Publication" ? c.leads : 0;
+  const trials = funnel === "BOFU" ? trialCountFromActions(c.actions, trialIds) : 0;
+  into.spend = round2(into.spend + c.spend);
+  into.impressions += c.impressions;
+  into.clicks += c.clicks;
+  into.leads += leads;
+  into.trials += trials;
+  into.conversions += leads + trials;
+}
+
 /**
- * Pull REAL last-week (Mon–Sun) Meta data per campaign, straight from the API — the warehouse's
- * Meta rows are the distributed snapshot, so they can't give a true single week. Scoped to the
- * three tracked funnels (same as the Social tab). Cached in Postgres keyed by the week range,
- * since the week is fixed until it rolls over. Returns null when Meta isn't configured or the
- * pull fails for every account.
+ * Pull REAL Mon–Sun Meta data per campaign for BOTH the target week and the week before, straight
+ * from the API — the warehouse's Meta rows are the distributed snapshot, so they can't give a true
+ * single week. Scoped to the three tracked funnels (same as the Social tab). Cached in Postgres
+ * keyed by the week range. Returns null when Meta isn't configured or every account errors.
  */
-export async function refreshMetaWeekly(range: WeekRange = lastCompleteWeek()): Promise<MetaWeekly | null> {
+export async function refreshMetaWeekly(
+  range: WeekRange = lastCompleteWeek(),
+  prev: WeekRange = previousWeek(range)
+): Promise<MetaWeekly | null> {
   if (!metaConfigured()) return null;
-  const campaigns: MetaWeeklyCampaign[] = [];
+  const byCampaign = new Map<string, MetaWeeklyCampaign>();
   let anyOk = false;
 
   for (const [numericId, meta] of Object.entries(META_ACCOUNT_MAP)) {
-    let insights, convs;
+    let curIns, prevIns, convs;
     try {
-      [insights, convs] = await Promise.all([
-        fetchMetaCampaignInsights(numericId, "last_week_mon_sun", { activeOnly: false }),
+      [curIns, prevIns, convs] = await Promise.all([
+        fetchMetaCampaignInsights(numericId, "", { activeOnly: false, timeRange: { since: range.start, until: range.end } }),
+        fetchMetaCampaignInsights(numericId, "", { activeOnly: false, timeRange: { since: prev.start, until: prev.end } }),
         fetchCustomConversions(numericId).catch(() => ({} as Record<string, string>)),
       ]);
       anyOk = true;
@@ -217,24 +246,34 @@ export async function refreshMetaWeekly(range: WeekRange = lastCompleteWeek()): 
         .filter(([, name]) => /30\s*day\s*trial/i.test(name))
         .map(([id]) => id)
     );
-    for (const c of insights) {
+
+    const ensure = (name: string, funnel: MetaFunnel): MetaWeeklyCampaign => {
+      const key = `${meta.id}|${name}`;
+      let row = byCampaign.get(key);
+      if (!row) {
+        row = {
+          market: meta.market,
+          currency: meta.currency,
+          id: slugId(meta.id as AcctCode, name),
+          name,
+          funnel,
+          cur: emptyMetrics(),
+          prev: emptyMetrics(),
+        };
+        byCampaign.set(key, row);
+      }
+      return row;
+    };
+
+    for (const c of curIns) {
       const cls = classifyFunnel(c.campaign_name);
       if (!cls) continue;
-      const leads = cls.funnel === "SME Publication" ? c.leads : 0;
-      const trials = cls.funnel === "BOFU" ? trialCountFromActions(c.actions, trialIds) : 0;
-      campaigns.push({
-        market: meta.market,
-        currency: meta.currency,
-        id: slugId(meta.id as AcctCode, c.campaign_name),
-        name: c.campaign_name,
-        funnel: cls.funnel,
-        spend: round2(c.spend),
-        impressions: c.impressions,
-        clicks: c.clicks,
-        leads,
-        trials,
-        conversions: leads + trials,
-      });
+      foldInsight(ensure(c.campaign_name, cls.funnel).cur, c, cls.funnel, trialIds);
+    }
+    for (const c of prevIns) {
+      const cls = classifyFunnel(c.campaign_name);
+      if (!cls) continue;
+      foldInsight(ensure(c.campaign_name, cls.funnel).prev, c, cls.funnel, trialIds);
     }
   }
 
@@ -244,18 +283,23 @@ export async function refreshMetaWeekly(range: WeekRange = lastCompleteWeek()): 
     builtAt: new Date().toISOString(),
     weekStart: range.start,
     weekEnd: range.end,
-    campaigns,
+    prevStart: prev.start,
+    prevEnd: prev.end,
+    campaigns: [...byCampaign.values()],
   };
   await kvSet(WEEKLY_KEY, weekly);
   return weekly;
 }
 
-/** Cached last-week Meta, rebuilding when absent or stale (the cached week ≠ the target week). */
-export async function metaWeekly(range: WeekRange = lastCompleteWeek()): Promise<MetaWeekly | null> {
+/** Cached weekly Meta, rebuilding when absent or stale (the cached week ≠ the target week). */
+export async function metaWeekly(
+  range: WeekRange = lastCompleteWeek(),
+  prev: WeekRange = previousWeek(range)
+): Promise<MetaWeekly | null> {
   const cached = await kvGet<MetaWeekly | null>(WEEKLY_KEY, null);
-  if (cached && cached.weekStart === range.start && cached.weekEnd === range.end) return cached;
+  if (cached && cached.weekStart === range.start && cached.prevStart === prev.start) return cached;
   try {
-    return await refreshMetaWeekly(range);
+    return await refreshMetaWeekly(range, prev);
   } catch {
     return cached ?? null; // serve a stale week rather than nothing
   }

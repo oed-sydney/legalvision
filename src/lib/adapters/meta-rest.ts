@@ -101,15 +101,21 @@ function sumActions(actions: MetaAction[] | undefined, types: string[]): number 
 export async function fetchMetaCampaignInsights(
   accountNumericId: string,
   datePreset = "last_30d",
-  opts: { activeOnly?: boolean } = {}
+  opts: { activeOnly?: boolean; timeRange?: { since: string; until: string } } = {}
 ): Promise<MetaCampaignInsight[]> {
   const activeOnly = opts.activeOnly ?? true;
   const params: Record<string, string> = {
     level: "campaign",
     fields: INSIGHT_FIELDS,
-    date_preset: datePreset,
     limit: "200",
   };
+  // An explicit {since,until} wins over the preset — needed for arbitrary weeks (e.g. the
+  // week before last, which has no Meta preset).
+  if (opts.timeRange) {
+    params.time_range = JSON.stringify(opts.timeRange);
+  } else {
+    params.date_preset = datePreset;
+  }
   // For a retrospective window (e.g. last week) we want every campaign that spent, including
   // ones paused since; the ACTIVE filter is only right for a "current state" pull.
   if (activeOnly) {

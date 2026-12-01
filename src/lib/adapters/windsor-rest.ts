@@ -220,3 +220,31 @@ export function fetchGoogleKeywordLiveLeads(datePreset = "last_30d") {
     { date_preset: datePreset, filter: LL_FILTER }
   );
 }
+
+export interface WindsorKeywordLiteRow {
+  account_name: string;
+  campaign: string;
+  ad_group_name: string;
+  keyword_text: string;
+  keyword_match_type: string;
+  impressions: number;
+  clicks: number;
+  spend: number;
+  conversions: number;
+}
+
+/** Keyword aggregates (spend > 0) for an explicit date range — used by the Weekly tab. */
+export function fetchGoogleKeywordsRange(dateFrom: string, dateTo: string) {
+  return pull<WindsorKeywordLiteRow>(
+    "account_name,campaign,ad_group_name,keyword_text,keyword_match_type,impressions,clicks,spend,conversions",
+    { date_from: dateFrom, date_to: dateTo, filter: JSON.stringify([["spend", "gt", 0]]) }
+  );
+}
+
+/** Keyword Live-Leads (mapped conversion action) for an explicit date range. */
+export function fetchGoogleKeywordLiveLeadsRange(dateFrom: string, dateTo: string) {
+  return pull<{ account_name: string; campaign: string; keyword_text: string; conversions: number }>(
+    "account_name,campaign,keyword_text,conversions",
+    { date_from: dateFrom, date_to: dateTo, filter: LL_FILTER }
+  );
+}

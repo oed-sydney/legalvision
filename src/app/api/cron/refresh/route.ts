@@ -9,6 +9,7 @@ import { writeSyncState } from "@/lib/data/sync-state";
 import { runBudgetAlerts } from "@/lib/alerts/run";
 import { metaConfigured } from "@/lib/adapters/meta-rest";
 import { refreshMetaCache, refreshMetaWeekly } from "@/lib/data/live-meta";
+import { refreshGoogleKeywordsWeekly } from "@/lib/data/weekly";
 import { runAutopace, runAutoProtect } from "@/lib/pacing/autopace";
 
 // The live pull + terms + plan can take ~40s; allow headroom.
@@ -81,6 +82,10 @@ export async function GET(request: Request) {
     } catch {}
     try {
       await refreshPlanCache();
+    } catch {}
+    // Weekly tab — warm the keyword cache (Windsor keyword pull for last week + prior week).
+    try {
+      await refreshGoogleKeywordsWeekly();
     } catch {}
     // Budget-pacing email alerts — evaluated after data is fresh (no-op unless configured).
     try {
