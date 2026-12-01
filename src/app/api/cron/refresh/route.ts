@@ -8,7 +8,7 @@ import { refreshPlanCache } from "@/lib/plan/metrics";
 import { writeSyncState } from "@/lib/data/sync-state";
 import { runBudgetAlerts } from "@/lib/alerts/run";
 import { metaConfigured } from "@/lib/adapters/meta-rest";
-import { refreshMetaCache } from "@/lib/data/live-meta";
+import { refreshMetaCache, refreshMetaWeekly } from "@/lib/data/live-meta";
 import { runAutopace, runAutoProtect } from "@/lib/pacing/autopace";
 
 // The live pull + terms + plan can take ~40s; allow headroom.
@@ -37,6 +37,10 @@ export async function GET(request: Request) {
   if (metaConfigured()) {
     try {
       await refreshMetaCache("last_30d");
+    } catch {}
+    // Keep the last-week (Mon–Sun) Meta cache warm for the Weekly Performance tab.
+    try {
+      await refreshMetaWeekly();
     } catch {}
   }
 

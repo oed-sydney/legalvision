@@ -12,6 +12,7 @@ import type { MetaAccountSnap, MetaCampaignSnap, MetaFunnel, AcctCode } from "./
 import { META_ACCOUNTS as SNAP_ACCOUNTS, META_CAMPAIGNS as SNAP_CAMPAIGNS } from "./real/snapshot";
 import type { CampaignType } from "../domain/types";
 import { kvGet, kvSet } from "./kv";
+import { lastCompleteWeek, type WeekRange } from "./week";
 
 /**
  * Live Meta Social-tab data pulled straight from the Meta Marketing API (system-user token),
@@ -160,6 +161,104 @@ export async function refreshMetaCache(datePreset = "last_30d"): Promise<{ accou
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
+}
+
+// ---- weekly (Mon–Sun) --------------------------------------------------------
+
+const WEEKLY_KEY = "meta-weekly";
+
+export interface MetaWeeklyCampaign {
+  market: "AU" | "UK" | "NZ";
+  currency: "AUD" | "GBP" | "NZD";
+  id: string;
+  name: string;
+  funnel: MetaFunnel;
+  spend: number;
+  impressions: number;
+  clicks: number;
+  leads: number;
+  trials: number;
+  /** Tracked funnel conversions: SME form leads + BOFU trials (Traffic has none). */
+  conversions: number;
+}
+
+export interface MetaWeekly {
+  builtAt: string;
+  weekStart: string;
+  weekEnd: string;
+  campaigns: MetaWeeklyCampaign[];
+}
+
+/**
+ * Pull REAL last-week (Mon–Sun) Meta data per campaign, straight from the API — the warehouse's
+ * Meta rows are the distributed snapshot, so they can't give a true single week. Scoped to the
+ * three tracked funnels (same as the Social tab). Cached in Postgres keyed by the week range,
+ * since the week is fixed until it rolls over. Returns null when Meta isn't configured or the
+ * pull fails for every account.
+ */
+export async function refreshMetaWeekly(range: WeekRange = lastCompleteWeek()): Promise<MetaWeekly | null> {
+  if (!metaConfigured()) return null;
+  const campaigns: MetaWeeklyCampaign[] = [];
+  let anyOk = false;
+
+  for (const [numericId, meta] of Object.entries(META_ACCOUNT_MAP)) {
+    let insights, convs;
+    try {
+      [insights, convs] = await Promise.all([
+        fetchMetaCampaignInsights(numericId, "last_week_mon_sun", { activeOnly: false }),
+        fetchCustomConversions(numericId).catch(() => ({} as Record<string, string>)),
+      ]);
+      anyOk = true;
+    } catch {
+      continue;
+    }
+    const trialIds = new Set(
+      Object.entries(convs)
+        .filter(([, name]) => /30\s*day\s*trial/i.test(name))
+        .map(([id]) => id)
+    );
+    for (const c of insights) {
+      const cls = classifyFunnel(c.campaign_name);
+      if (!cls) continue;
+      const leads = cls.funnel === "SME Publication" ? c.leads : 0;
+      const trials = cls.funnel === "BOFU" ? trialCountFromActions(c.actions, trialIds) : 0;
+      campaigns.push({
+        market: meta.market,
+        currency: meta.currency,
+        id: slugId(meta.id as AcctCode, c.campaign_name),
+        name: c.campaign_name,
+        funnel: cls.funnel,
+        spend: round2(c.spend),
+        impressions: c.impressions,
+        clicks: c.clicks,
+        leads,
+        trials,
+        conversions: leads + trials,
+      });
+    }
+  }
+
+  if (!anyOk) return null; // every account errored — don't cache an empty week over a good one
+
+  const weekly: MetaWeekly = {
+    builtAt: new Date().toISOString(),
+    weekStart: range.start,
+    weekEnd: range.end,
+    campaigns,
+  };
+  await kvSet(WEEKLY_KEY, weekly);
+  return weekly;
+}
+
+/** Cached last-week Meta, rebuilding when absent or stale (the cached week ≠ the target week). */
+export async function metaWeekly(range: WeekRange = lastCompleteWeek()): Promise<MetaWeekly | null> {
+  const cached = await kvGet<MetaWeekly | null>(WEEKLY_KEY, null);
+  if (cached && cached.weekStart === range.start && cached.weekEnd === range.end) return cached;
+  try {
+    return await refreshMetaWeekly(range);
+  } catch {
+    return cached ?? null; // serve a stale week rather than nothing
+  }
 }
 
 // ---- readers -----------------------------------------------------------------

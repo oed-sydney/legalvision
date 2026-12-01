@@ -11,12 +11,14 @@ import {
   Target,
   ClipboardList,
   BadgeCheck,
+  CalendarRange,
   Settings,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const NAV = [
   { href: "/overview", label: "Executive Overview", icon: LayoutDashboard },
+  { href: "/weekly", label: "Weekly Performance", icon: CalendarRange },
   { href: "/pacing", label: "Budget Pacing", icon: Gauge },
   { href: "/google", label: "Google Ads", icon: SearchIcon },
   { href: "/quality", label: "Quality Score", icon: BadgeCheck },

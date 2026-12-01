@@ -100,8 +100,21 @@ function sumActions(actions: MetaAction[] | undefined, types: string[]): number 
 /** Active-campaign insights for one ad account over a date preset (default month-to-date). */
 export async function fetchMetaCampaignInsights(
   accountNumericId: string,
-  datePreset = "last_30d"
+  datePreset = "last_30d",
+  opts: { activeOnly?: boolean } = {}
 ): Promise<MetaCampaignInsight[]> {
+  const activeOnly = opts.activeOnly ?? true;
+  const params: Record<string, string> = {
+    level: "campaign",
+    fields: INSIGHT_FIELDS,
+    date_preset: datePreset,
+    limit: "200",
+  };
+  // For a retrospective window (e.g. last week) we want every campaign that spent, including
+  // ones paused since; the ACTIVE filter is only right for a "current state" pull.
+  if (activeOnly) {
+    params.filtering = JSON.stringify([{ field: "campaign.effective_status", operator: "IN", value: ["ACTIVE"] }]);
+  }
   const rows = await graphGetAll<{
     campaign_id: string;
     campaign_name: string;
@@ -112,13 +125,7 @@ export async function fetchMetaCampaignInsights(
     clicks?: string;
     inline_link_clicks?: string;
     actions?: MetaAction[];
-  }>(`act_${accountNumericId}/insights`, {
-    level: "campaign",
-    fields: INSIGHT_FIELDS,
-    date_preset: datePreset,
-    limit: "200",
-    filtering: JSON.stringify([{ field: "campaign.effective_status", operator: "IN", value: ["ACTIVE"] }]),
-  });
+  }>(`act_${accountNumericId}/insights`, params);
 
   return rows.map((r) => ({
     campaign_id: r.campaign_id,
